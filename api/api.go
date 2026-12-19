@@ -15,6 +15,7 @@ import (
 	"github.com/fulldump/box/boxopenapi"
 	"github.com/google/uuid"
 
+	"github.com/fulldump/tailon/holaidentity"
 	"github.com/fulldump/tailon/queue"
 	"github.com/fulldump/tailon/statics"
 )
@@ -139,14 +140,25 @@ type CreateQueueInput struct {
 	Name string `json:"name"`
 }
 
-func CreateQueue(ctx context.Context, input CreateQueueInput, w http.ResponseWriter) (queue.Queue, error) {
+func CreateQueue(ctx context.Context, input CreateQueueInput, w http.ResponseWriter) (any, error) {
 
 	s := GetQueueService(ctx)
 
 	response, err := s.CreateQueue(input.Name)
 	if errors.Is(err, queue.ErrInvalidQueueName) {
-		w.WriteHeader(http.StatusBadRequest)
-		return nil, err
+		return errorBody(w, holaidentity.Error{
+			Status:  http.StatusBadRequest,
+			Code:    "invalid_queue_name",
+			Message: err.Error(),
+		}), nil
+	}
+	if errors.Is(err, queue.ErrQueueExists) {
+		return errorBody(w, holaidentity.Error{
+			Status:  http.StatusConflict,
+			Code:    "queue_exists",
+			Message: fmt.Sprintf("queue '%s' already exists in this project", input.Name),
+			Hint:    "use the existing queue, or choose another name",
+		}), nil
 	}
 	if err != nil {
 		return nil, err
@@ -155,6 +167,15 @@ func CreateQueue(ctx context.Context, input CreateQueueInput, w http.ResponseWri
 	w.WriteHeader(http.StatusCreated)
 
 	return response, nil
+}
+
+// errorBody sends e's status and returns the uniform hola.cloud error body
+// for box to serialize. Returning it as a value (not as an error) keeps the
+// status: an error would make the error interceptor answer 500.
+func errorBody(w http.ResponseWriter, e holaidentity.Error) map[string]holaidentity.Error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(e.Status)
+	return map[string]holaidentity.Error{"error": e}
 }
 
 func RetrieveQueue(ctx context.Context, w http.ResponseWriter) (map[string]any, error) {
