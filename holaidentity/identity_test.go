@@ -1,8 +1,10 @@
-// Code copied from github.com/fulldump/glue2/holaidentity@5e27855 by holaidentity/sync.sh. DO NOT EDIT.
+// Code copied from github.com/fulldump/glue2/holaidentity@7849b2e by holaidentity/sync.sh. DO NOT EDIT.
 
 package holaidentity
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -137,5 +139,59 @@ func TestKeySetFetch(t *testing.T) {
 	token, _ := s.Sign(Identity{Kind: KindService, Subject: "service:lambdas"}, 0)
 	if _, err := v.Verify(token); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestExportedErrors(t *testing.T) {
+	var err error = ErrProjectRequired
+	wrapped := fmt.Errorf("handler: %w", err)
+	e, ok := AsError(wrapped)
+	if !ok || e.Code != "project_required" || e.Status != 403 {
+		t.Fatalf("unexpected %+v %v", e, ok)
+	}
+	if Forbidden("").Code != "forbidden" || NotFound("x").Status != 404 || ErrUnauthenticated.Status != 401 {
+		t.Fatal("unexpected standard errors")
+	}
+	if _, ok := AsError(fmt.Errorf("plain")); ok {
+		t.Fatal("plain errors are not Error")
+	}
+}
+
+func TestAudienceIsEnforced(t *testing.T) {
+	priv, pub, err := GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, _ := NewSigner(priv, "glue")
+	verifier, _ := NewVerifier(pub)
+	verifier.Audiences = []string{"inceptiondb.hola.cloud", "*.lambdas.hola.cloud"}
+
+	for aud, ok := range map[string]bool{
+		"inceptiondb.hola.cloud":  true,
+		"INCEPTIONDB.hola.cloud":  true,
+		"fn.lambdas.hola.cloud":   true,
+		"lambdas.hola.cloud":      false,
+		"evil-lambdas.hola.cloud": false,
+		"shop.customer.example":   false,
+		"":                        false,
+	} {
+		token, err := signer.Sign(Identity{Kind: KindUser, Subject: "u", Audience: aud}, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = verifier.Verify(token)
+		if (err == nil) != ok {
+			t.Fatalf("audience %q: err=%v, want ok=%v", aud, err, ok)
+		}
+		if !ok && !errors.Is(err, ErrAudience) {
+			t.Fatalf("audience %q: expected ErrAudience, got %v", aud, err)
+		}
+	}
+
+	t.Setenv("HOLA_IDENTITY_KEYS", pub)
+	t.Setenv("HOLA_IDENTITY_AUDIENCE", "files.hola.cloud, files.localhost")
+	v, err := NewVerifierFromEnv()
+	if err != nil || len(v.Audiences) != 2 || v.Audiences[1] != "files.localhost" {
+		t.Fatalf("env audiences: %v %v", err, v)
 	}
 }

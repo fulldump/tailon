@@ -1,10 +1,11 @@
-// Code copied from github.com/fulldump/glue2/holaidentity@5e27855 by holaidentity/sync.sh. DO NOT EDIT.
+// Code copied from github.com/fulldump/glue2/holaidentity@7849b2e by holaidentity/sync.sh. DO NOT EDIT.
 
 package holaidentity
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"strings"
@@ -40,12 +41,51 @@ type Error struct {
 	DocsURL string `json:"docs_url,omitempty"`
 }
 
+// Error implements the error interface, so handlers can return it.
+func (e Error) Error() string { return e.Code + ": " + e.Message }
+
+// AsError extracts an Error from err (errors.As), for frameworks that
+// translate returned errors into responses.
+func AsError(err error) (Error, bool) {
+	var e Error
+	if errors.As(err, &e) {
+		return e, true
+	}
+	return Error{}, false
+}
+
+// Forbidden is the standard 403 for an authenticated caller lacking access.
+func Forbidden(message string) Error {
+	if message == "" {
+		message = "you do not have access to this resource"
+	}
+	return Error{Status: http.StatusForbidden, Code: "forbidden", Message: message}
+}
+
+// NotFound is the standard 404; services answer it for resources of other
+// projects too, so their existence is not disclosed.
+func NotFound(message string) Error {
+	if message == "" {
+		message = "resource not found"
+	}
+	return Error{Status: http.StatusNotFound, Code: "not_found", Message: message}
+}
+
 // WriteError writes {"error": {...}} with the given status.
 func WriteError(w http.ResponseWriter, e Error) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(e.Status)
 	json.NewEncoder(w).Encode(map[string]Error{"error": e})
 }
+
+// Standard errors, exported so services return the same bodies.
+var (
+	ErrUnauthenticated  = errUnauthenticated
+	ErrInvalidIdentity  = errInvalidIdentity
+	ErrProjectRequired  = errProjectRequired
+	ErrForbidden        = Forbidden("")
+	ErrPlatformAdminReq = Error{Status: http.StatusForbidden, Code: "admin_required", Message: "this endpoint is reserved to platform admins"}
+)
 
 var (
 	errUnauthenticated = Error{
@@ -174,6 +214,11 @@ func NewVerifierFromEnv() (*Verifier, error) {
 	if url := os.Getenv("HOLA_IDENTITY_KEYS_URL"); url != "" {
 		if err := v.FetchKeys(url, nil); err != nil {
 			return nil, err
+		}
+	}
+	for _, a := range strings.Split(os.Getenv("HOLA_IDENTITY_AUDIENCE"), ",") {
+		if a = strings.TrimSpace(a); a != "" {
+			v.Audiences = append(v.Audiences, a)
 		}
 	}
 	switch strings.ToLower(os.Getenv("HOLA_IDENTITY_LEGACY")) {

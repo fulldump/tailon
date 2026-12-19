@@ -1,4 +1,4 @@
-// Code copied from github.com/fulldump/glue2/holaidentity@5e27855 by holaidentity/sync.sh. DO NOT EDIT.
+// Code copied from github.com/fulldump/glue2/holaidentity@7849b2e by holaidentity/sync.sh. DO NOT EDIT.
 
 // Package holaidentity defines the identity that the hola.cloud gateway (Glue)
 // attaches to every request it proxies, and the tools services use to verify
@@ -53,6 +53,7 @@ var (
 	ErrUnknownKey  = errors.New("identity token signed with an unknown key")
 	ErrExpired     = errors.New("identity token expired")
 	ErrNotYetValid = errors.New("identity token issued in the future")
+	ErrAudience    = errors.New("identity token issued for another host")
 )
 
 type User struct {
@@ -217,6 +218,36 @@ type Verifier struct {
 	// no X-Hola-Identity is present. Only for the migration period, and only
 	// when the service is not reachable except through Glue.
 	AllowLegacy bool
+
+	// Audiences, when set, are the hosts this service is served at (e.g.
+	// "inceptiondb.hola.cloud", "*.lambdas.hola.cloud"). Tokens Glue signed
+	// for any other host are rejected, so a backend receiving visitors'
+	// tokens (a customer app, a container) can not replay them against this
+	// service. Configure it in every service (HOLA_IDENTITY_AUDIENCE).
+	Audiences []string
+}
+
+// AudienceAllowed reports whether aud matches one of the configured
+// audiences (exact, or "*.<suffix>" for subdomains). With no audiences
+// configured every audience is allowed.
+func (v *Verifier) AudienceAllowed(aud string) bool {
+	if len(v.Audiences) == 0 {
+		return true
+	}
+	aud = strings.ToLower(strings.TrimSpace(aud))
+	if aud == "" {
+		return false
+	}
+	for _, a := range v.Audiences {
+		a = strings.ToLower(strings.TrimSpace(a))
+		if a == aud {
+			return true
+		}
+		if strings.HasPrefix(a, "*.") && strings.HasSuffix(aud, a[1:]) && len(aud) > len(a)-1 {
+			return true
+		}
+	}
+	return false
 }
 
 // NewVerifier creates a verifier from public key strings
@@ -290,6 +321,9 @@ func (v *Verifier) Verify(token string) (*Identity, error) {
 	}
 	if now.Add(v.leeway).Unix() < id.IssuedAt {
 		return nil, ErrNotYetValid
+	}
+	if !v.AudienceAllowed(id.Audience) {
+		return nil, ErrAudience
 	}
 	return id, nil
 }

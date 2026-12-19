@@ -13,7 +13,7 @@ client ──(cookie | Api-Key/Api-Secret)──▶ Glue ──(X-Hola-Identity:
 ```go
 import "github.com/fulldump/glue2/holaidentity"
 
-verifier, err := holaidentity.NewVerifierFromEnv() // HOLA_IDENTITY_KEYS / HOLA_IDENTITY_KEYS_URL / HOLA_IDENTITY_LEGACY
+verifier, err := holaidentity.NewVerifierFromEnv() // HOLA_IDENTITY_KEYS / HOLA_IDENTITY_KEYS_URL / HOLA_IDENTITY_AUDIENCE / HOLA_IDENTITY_LEGACY
 handler := verifier.Middleware(myRouter)            // anonymous requests pass, invalid tokens get 401
 
 // Inside a handler:
@@ -43,3 +43,14 @@ id.RequestId   // log correlation, also in the X-Request-Id header
   2. Restart the services.
   3. After a few minutes, remove the old key.
 - Tokens live for 60 s. Verification allows 30 s of clock skew.
+
+## Audience (mandatory in production)
+
+Glue signs every token for the host the request was addressed to (`aud`).
+Set `HOLA_IDENTITY_AUDIENCE` to the comma-separated hosts the service is
+served at, e.g. `inceptiondb.hola.cloud,inceptiondb.localhost`
+(`*.example.com` matches subdomains). Otherwise a backend that receives
+visitors' tokens (a customer app, a container, a lambda) could replay them
+against this service for their lifetime (60 s). Listeners that serve
+customer domains (lambdas serving, run gateway) must use a separate verifier
+without audiences.
