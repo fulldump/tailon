@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,7 +15,6 @@ import (
 	"github.com/fulldump/box/boxopenapi"
 	"github.com/google/uuid"
 
-	"github.com/fulldump/tailon/glueauth"
 	"github.com/fulldump/tailon/queue"
 	"github.com/fulldump/tailon/statics"
 )
@@ -38,31 +38,40 @@ func GetQueueService(ctx context.Context) queue.Service {
 }
 
 type Client struct {
-	Id     string    `json:"id"`
-	Queue  string    `json:"queue"`
-	Start  time.Time `json:"start"`
-	IP     string    `json:"IP"`
-	Reads  int64     `json:"reads"`
-	Writes int64     `json:"writes"`
+	Id        string    `json:"id"`
+	ProjectId string    `json:"-"` // project owning Queue
+	Queue     string    `json:"queue"`
+	Start     time.Time `json:"start"`
+	IP        string    `json:"IP"`
+	Reads     int64     `json:"reads"`
+	Writes    int64     `json:"writes"`
 }
 
 var activeClients = map[string]*Client{}
 var activeClientsMutex = sync.RWMutex{}
 
+// Build returns the service API. Wrap it with holaidentity's
+// Verifier.Middleware: every /v1 endpoint requires a verified identity with
+// a project, and queues are namespaced per project (see queue.Namespaced).
 func Build(version, staticsDir string, qs queue.Service) *box.B {
 
 	b := box.NewBox()
 
-	v1 := b.Resource("/v1")
+	v1 := b.Resource("/v1").
+		WithInterceptors(RequireProject)
 
 	v1.Resource("/clients").
 		WithActions(
-			box.Get(func(w http.ResponseWriter) map[string]*Client {
+			box.Get(func(ctx context.Context, w http.ResponseWriter) map[string]*Client {
 
 				response := map[string]*Client{}
+				project := projectId(ctx)
 
 				activeClientsMutex.RLock()
 				for k, v := range activeClients {
+					if v.ProjectId != project {
+						continue
+					}
 					response[k] = v
 				}
 
@@ -77,10 +86,11 @@ func Build(version, staticsDir string, qs queue.Service) *box.B {
 	v1.Resource("/queues").
 		WithInterceptors(
 			InjectQueueService(qs),
+			ScopeQueuesToProject,
 		).
 		WithActions(
 			box.Get(ListQueues),
-			box.Post(CreateQueue),
+			box.Post(CreateQueue).WithInterceptors(RequireOwner),
 		)
 
 	v1.Resource("/queues/{queue_id}").
@@ -88,9 +98,10 @@ func Build(version, staticsDir string, qs queue.Service) *box.B {
 			box.Get(RetrieveQueue),
 			box.Delete(func() string {
 				return "delete queue"
-			}).WithName("DeleteQueue"),
-			box.Action(Read),
-			box.ActionPost(Write),
+			}).WithName("DeleteQueue").WithInterceptors(RequireOwner),
+			// reading consumes messages: it is a mutation
+			box.Action(Read).WithInterceptors(RequireOwner),
+			box.ActionPost(Write).WithInterceptors(RequireOwner),
 		)
 
 	b.Resource("/release").
@@ -100,11 +111,8 @@ func Build(version, staticsDir string, qs queue.Service) *box.B {
 		)
 
 	b.Resource("/me").
-		WithInterceptors(glueauth.Require).
-		WithActions(box.Get(func(ctx context.Context) *glueauth.GlueAuthentication {
-			return glueauth.GetAuth(ctx)
-		}).WithName("GetMe"),
-		)
+		WithInterceptors(RequireIdentity).
+		WithActions(box.Get(GetMe).WithName("GetMe"))
 
 	// Openapi automatic spec
 	b.Handle("GET", "/openapi.json", func(w http.ResponseWriter) {
@@ -136,6 +144,10 @@ func CreateQueue(ctx context.Context, input CreateQueueInput, w http.ResponseWri
 	s := GetQueueService(ctx)
 
 	response, err := s.CreateQueue(input.Name)
+	if errors.Is(err, queue.ErrInvalidQueueName) {
+		w.WriteHeader(http.StatusBadRequest)
+		return nil, err
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -175,12 +187,13 @@ func Write(ctx context.Context, w http.ResponseWriter, r *http.Request) error {
 	queueName := box.GetUrlParameter(ctx, "queue_id")
 
 	c := &Client{
-		Id:     uuid.New().String(),
-		Queue:  queueName,
-		Start:  time.Now(),
-		IP:     r.RemoteAddr,
-		Reads:  0,
-		Writes: 0,
+		Id:        uuid.New().String(),
+		ProjectId: projectId(ctx),
+		Queue:     queueName,
+		Start:     time.Now(),
+		IP:        r.RemoteAddr,
+		Reads:     0,
+		Writes:    0,
 	}
 
 	activeClientsMutex.Lock()
@@ -228,12 +241,13 @@ func Read(ctx context.Context, w http.ResponseWriter, r *http.Request) error {
 	queueName := box.GetUrlParameter(ctx, "queue_id")
 
 	c := &Client{
-		Id:     uuid.New().String(),
-		Queue:  queueName,
-		Start:  time.Now(),
-		IP:     r.RemoteAddr,
-		Reads:  0,
-		Writes: 0,
+		Id:        uuid.New().String(),
+		ProjectId: projectId(ctx),
+		Queue:     queueName,
+		Start:     time.Now(),
+		IP:        r.RemoteAddr,
+		Reads:     0,
+		Writes:    0,
 	}
 
 	activeClientsMutex.Lock()

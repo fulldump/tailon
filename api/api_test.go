@@ -21,18 +21,21 @@ func TestAcceptance(t *testing.T) {
 
 		qs := queue.NewMemoryService()
 
-		h := Build("test version", "", qs)
+		// requests go through a fake Glue that turns the project API key
+		// into a signed identity, like production
+		glue := newFakeGlue(t, qs)
+		glue.addAPIKey("my-api-key", "my-project")
 
-		api := apitest.NewWithHandler(h)
+		api := apitest.NewWithHandler(glue)
 
 		biff.Alternative("List queues", func(a *biff.A) {
-			res := api.Request("GET", "/v1/queues").Do()
+			res := api.Request("GET", "/v1/queues").WithCredentials("my-api-key", "my-api-secret").Do()
 
 			biff.AssertEqualJson(res.BodyJson(), []string{})
 		})
 
 		biff.Alternative("Create queue", func(a *biff.A) {
-			res := api.Request("POST", "/v1/queues").WithBodyJson(JSON{
+			res := api.Request("POST", "/v1/queues").WithCredentials("my-api-key", "my-api-secret").WithBodyJson(JSON{
 				"name": "my-queue",
 			}).Do()
 			Save(res, "Create queue", ``)
@@ -41,13 +44,13 @@ func TestAcceptance(t *testing.T) {
 			biff.AssertEqual(res.StatusCode, http.StatusCreated)
 
 			biff.Alternative("List queues", func(a *biff.A) {
-				res := api.Request("GET", "/v1/queues").Do()
+				res := api.Request("GET", "/v1/queues").WithCredentials("my-api-key", "my-api-secret").Do()
 				Save(res, "List queues", ``)
 
 				biff.AssertEqualJson(res.BodyJson(), []string{"my-queue"})
 			})
 			biff.Alternative("Retrieve queue", func(a *biff.A) {
-				res := api.Request("GET", "/v1/queues/my-queue").Do()
+				res := api.Request("GET", "/v1/queues/my-queue").WithCredentials("my-api-key", "my-api-secret").Do()
 				Save(res, "Retrieve queue", ``)
 
 				biff.AssertEqual(res.StatusCode, http.StatusOK)
@@ -66,7 +69,7 @@ func TestAcceptance(t *testing.T) {
 					`{"id":3,"message":"element 3"}`,
 				}, "\n")
 
-				res := api.Request("POST", "/v1/queues/my-queue:write").
+				res := api.Request("POST", "/v1/queues/my-queue:write").WithCredentials("my-api-key", "my-api-secret").
 					WithBodyString(body).Do()
 				Save(res, "Write messages", ``)
 
@@ -74,7 +77,7 @@ func TestAcceptance(t *testing.T) {
 				biff.AssertEqual(res.BodyString(), "")
 
 				biff.Alternative("Read messages", func(a *biff.A) {
-					res := api.Request("GET", "/v1/queues/my-queue:read").
+					res := api.Request("GET", "/v1/queues/my-queue:read").WithCredentials("my-api-key", "my-api-secret").
 						WithHeader("Limit", "3").Do()
 					Save(res, "Read messages", ``)
 
