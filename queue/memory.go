@@ -1,9 +1,15 @@
 package queue
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
+)
+
+var (
+	ErrQueueNotFound = errors.New("does not exist")
+	ErrQueueExists   = errors.New("already exists")
 )
 
 type MemoryService struct {
@@ -24,7 +30,7 @@ func (m *MemoryService) GetQueue(name string) (Queue, error) {
 
 	q, exists := m.Queues[name]
 	if !exists {
-		return nil, fmt.Errorf("queue '%s' does not exist", name)
+		return nil, fmt.Errorf("queue '%s' %w", name, ErrQueueNotFound)
 	}
 
 	return q, nil
@@ -47,7 +53,7 @@ func (m *MemoryService) CreateQueue(name string) (Queue, error) {
 	defer m.QueuesMutex.Unlock()
 
 	if _, exists := m.Queues[name]; exists {
-		return nil, fmt.Errorf("queue '%s' already exists", name)
+		return nil, fmt.Errorf("queue '%s' %w", name, ErrQueueExists)
 	}
 
 	q := NewMemoryQueue()
@@ -62,7 +68,7 @@ func (m *MemoryService) DeleteQueue(name string) error {
 	defer m.QueuesMutex.Unlock()
 
 	if _, exists := m.Queues[name]; !exists {
-		return fmt.Errorf("queue '%s' does not exist", name)
+		return fmt.Errorf("queue '%s' %w", name, ErrQueueNotFound)
 	}
 
 	delete(m.Queues, name)
