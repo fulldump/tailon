@@ -3,7 +3,9 @@
 Curl example:
 
 ```sh
-curl "https://example.com/v1/queues/my-queue"
+curl "https://example.com/v1/queues/my-queue" \
+-H "Api-Key: my-api-key" \
+-H "Api-Secret: my-api-secret"
 ```
 
 
@@ -12,6 +14,8 @@ HTTP request/response example:
 ```http
 GET /v1/queues/my-queue HTTP/1.1
 Host: example.com
+Api-Key: my-api-key
+Api-Secret: my-api-secret
 
 
 
