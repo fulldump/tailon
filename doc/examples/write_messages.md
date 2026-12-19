@@ -20,8 +20,7 @@ Host: example.com
 {"id":2,"message":"element 2"}
 {"id":3,"message":"element 3"}
 
-HTTP/1.1 200 OK
-Content-Length: 0
+HTTP/1.1 204 No Content
 Date: Mon, 15 Aug 2022 02:08:13 GMT
 
 

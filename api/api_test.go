@@ -70,7 +70,7 @@ func TestAcceptance(t *testing.T) {
 					WithBodyString(body).Do()
 				Save(res, "Write messages", ``)
 
-				biff.AssertEqual(res.StatusCode, http.StatusOK)
+				biff.AssertEqual(res.StatusCode, http.StatusNoContent)
 				biff.AssertEqual(res.BodyString(), "")
 
 				biff.Alternative("Read messages", func(a *biff.A) {
