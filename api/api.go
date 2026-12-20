@@ -46,6 +46,7 @@ type Client struct {
 	IP        string    `json:"IP"`
 	Reads     int64     `json:"reads"`
 	Writes    int64     `json:"writes"`
+	mode      string    // "reader" or "writer" (not part of the API)
 }
 
 var activeClients = map[string]*Client{}
@@ -245,6 +246,7 @@ func Write(ctx context.Context, w http.ResponseWriter, r *http.Request) error {
 		IP:        r.RemoteAddr,
 		Reads:     0,
 		Writes:    0,
+		mode:      "writer",
 	}
 
 	activeClientsMutex.Lock()
@@ -299,6 +301,7 @@ func Read(ctx context.Context, w http.ResponseWriter, r *http.Request) error {
 		IP:        r.RemoteAddr,
 		Reads:     0,
 		Writes:    0,
+		mode:      "reader",
 	}
 
 	activeClientsMutex.Lock()

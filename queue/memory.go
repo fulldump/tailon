@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 var (
@@ -80,15 +81,24 @@ func (m *MemoryService) DeleteQueue(name string) error {
 }
 
 type MemoryQueue struct {
-	Queue  chan JSON
-	Writes int64
-	Reads  int64
+	Queue   chan JSON
+	Writes  int64
+	Reads   int64
+	Created time.Time
 }
 
 func NewMemoryQueue() *MemoryQueue {
 	return &MemoryQueue{
-		Queue: make(chan JSON, 10*1000*1000),
+		Queue:   make(chan JSON, 10*1000*1000),
+		Created: time.Now(),
 	}
+}
+
+// Stats returns the counters of the queue: messages pending (written and
+// not read yet), written and read since it was created. Safe to call
+// concurrently with readers and writers; it never touches the messages.
+func (m *MemoryQueue) Stats() (pending int, writes, reads int64) {
+	return len(m.Queue), atomic.LoadInt64(&m.Writes), atomic.LoadInt64(&m.Reads)
 }
 
 func (m *MemoryQueue) Write(item JSON) error {

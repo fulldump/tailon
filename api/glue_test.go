@@ -39,7 +39,7 @@ func newFakeGlue(t *testing.T, qs queue.Service) *fakeGlue {
 		verifier: verifier,
 		keys:     map[string]holaidentity.Identity{},
 	}
-	g.next = verifier.Middleware(Build("test version", "", qs))
+	g.next = verifier.Middleware(WithAdminResources(Build("test version", "", qs), qs))
 	return g
 }
 

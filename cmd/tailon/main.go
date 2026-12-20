@@ -56,8 +56,10 @@ func main() {
 	)
 
 	s := &http.Server{
-		Addr:    c.HttpAddr,
-		Handler: verifier.Middleware(b),
+		Addr: c.HttpAddr,
+		// /v1/admin/resources (platform admins) is served ahead of the
+		// box API, whose /v1 requires a tenant project
+		Handler: verifier.Middleware(api.WithAdminResources(b, queueService)),
 	}
 
 	fmt.Println("Server listening on", s.Addr)
