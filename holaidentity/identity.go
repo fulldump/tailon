@@ -1,4 +1,4 @@
-// Code copied from github.com/fulldump/glue2/holaidentity@7849b2e by holaidentity/sync.sh. DO NOT EDIT.
+// Code copied from github.com/fulldump/glue2/holaidentity@45fcd9d by holaidentity/sync.sh. DO NOT EDIT.
 
 // Package holaidentity defines the identity that the hola.cloud gateway (Glue)
 // attaches to every request it proxies, and the tools services use to verify
@@ -119,6 +119,17 @@ func (i *Identity) HasRole(role string) bool {
 		}
 	}
 	return false
+}
+
+// IsPlatformAdmin reports whether the caller is a hola.cloud operator: a
+// human session (kind user) that Glue signed with the platform-admin role.
+// Glue only adds the role for users in its admins list, and only on requests
+// to platform (system) hosts or on its own server-to-server admin calls.
+// API keys, workloads, services and legacy (unsigned) identities are never
+// platform admins, whatever roles they carry.
+func (i *Identity) IsPlatformAdmin() bool {
+	return i != nil && !i.Legacy && i.Kind == KindUser && i.User != nil &&
+		i.User.Id != "" && i.Subject == i.User.Id && i.HasRole(RolePlatformAdmin)
 }
 
 // IsOwner reports whether the caller can fully manage ProjectId. API keys

@@ -33,6 +33,18 @@ id.RequestId   // log correlation, also in the X-Request-Id header
 2. **No service-specific credentials.** Clients use their project API key against any hola.cloud host; Glue validates it.
 3. **Do not trust any other identity header.** That includes `X-Glue-Authentication`, `X-Project` and `X-Holacloud-*`. `HOLA_IDENTITY_LEGACY=true` accepts the old unsigned header during the migration, but only while the service can be reached only through Glue.
 
+## Platform admin endpoints
+
+`holaidentity.RequirePlatformAdmin` protects operator-only endpoints (for
+example the admin resources contract `GET /v1/admin/resources?project=`,
+see glue2 `docs/admin-resources.md`). It accepts only `id.IsPlatformAdmin()`:
+a user session (kind `user`, never an API key, workload, service or legacy
+identity) that Glue signed with the `platform-admin` role. Glue adds that
+role only for the users in its `-admins` list, and only on requests to
+platform (system) hosts or on its own server-to-server admin calls, so a
+customer app never receives it. Mount it behind a verifier with
+`HOLA_IDENTITY_AUDIENCE`, on the service's own API listener.
+
 ## Keys
 
 - Generate a key pair with `glue2 -generateidentitykey`.

@@ -1,4 +1,4 @@
-// Code copied from github.com/fulldump/glue2/holaidentity@7849b2e by holaidentity/sync.sh. DO NOT EDIT.
+// Code copied from github.com/fulldump/glue2/holaidentity@45fcd9d by holaidentity/sync.sh. DO NOT EDIT.
 
 package holaidentity
 
@@ -152,6 +152,21 @@ func RequireProject(next http.Handler) http.Handler {
 		id, _ := FromContext(r.Context())
 		if id.ProjectId == "" {
 			WriteError(w, errProjectRequired)
+			return
+		}
+		next.ServeHTTP(w, r)
+	}))
+}
+
+// RequirePlatformAdmin rejects anonymous requests with 401 and every
+// identity that is not a platform admin (IsPlatformAdmin) with 403
+// admin_required. Mount it only behind a verifier that enforces audiences
+// (HOLA_IDENTITY_AUDIENCE), never on listeners that serve customer domains.
+func RequirePlatformAdmin(next http.Handler) http.Handler {
+	return Require(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id, _ := FromContext(r.Context())
+		if !id.IsPlatformAdmin() {
+			WriteError(w, ErrPlatformAdminReq)
 			return
 		}
 		next.ServeHTTP(w, r)

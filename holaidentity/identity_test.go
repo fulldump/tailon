@@ -1,4 +1,4 @@
-// Code copied from github.com/fulldump/glue2/holaidentity@7849b2e by holaidentity/sync.sh. DO NOT EDIT.
+// Code copied from github.com/fulldump/glue2/holaidentity@45fcd9d by holaidentity/sync.sh. DO NOT EDIT.
 
 package holaidentity
 
@@ -193,5 +193,82 @@ func TestAudienceIsEnforced(t *testing.T) {
 	v, err := NewVerifierFromEnv()
 	if err != nil || len(v.Audiences) != 2 || v.Audiences[1] != "files.localhost" {
 		t.Fatalf("env audiences: %v %v", err, v)
+	}
+}
+
+func TestRequirePlatformAdmin(t *testing.T) {
+	s, v := newPair(t)
+	other, _ := newPair(t)
+	handler := v.Middleware(RequirePlatformAdmin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("admin"))
+	})))
+	call := func(mod func(r *http.Request)) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("GET", "/v1/admin/resources?project=p", nil)
+		mod(r)
+		handler.ServeHTTP(w, r)
+		return w
+	}
+	withToken := func(signer *Signer, id Identity) func(r *http.Request) {
+		token, err := signer.Sign(id, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return func(r *http.Request) { r.Header.Set(Header, token) }
+	}
+	admin := Identity{Kind: KindUser, Subject: "user-admin", User: &User{Id: "user-admin"}, Roles: []string{RolePlatformAdmin}}
+
+	if w := call(withToken(s, admin)); w.Code != 200 || w.Body.String() != "admin" {
+		t.Fatalf("admin: got %d %s", w.Code, w.Body.String())
+	}
+	if w := call(func(r *http.Request) {}); w.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous: expected 401, got %d", w.Code)
+	}
+	// Signed by another key (a forged token): invalid identity
+	if w := call(withToken(other, admin)); w.Code != http.StatusUnauthorized {
+		t.Fatalf("forged: expected 401, got %d", w.Code)
+	}
+	forbidden := map[string]Identity{
+		"user without role":  {Kind: KindUser, Subject: "user-1", User: &User{Id: "user-1"}, Roles: []string{RoleOwner}},
+		"api key with role":  {Kind: KindAPIKey, Subject: "apikey:k", APIKey: &APIKey{Id: "k"}, ProjectId: "p", Roles: []string{RoleOwner, RolePlatformAdmin}},
+		"workload with role": {Kind: KindWorkload, Subject: "workload:lambda:1", Workload: &Workload{Type: "lambda", ResourceId: "1"}, Roles: []string{RolePlatformAdmin}},
+		"service with role":  {Kind: KindService, Subject: "service:lambdas", Roles: []string{RolePlatformAdmin}},
+		"user without user":  {Kind: KindUser, Subject: "user-admin", Roles: []string{RolePlatformAdmin}},
+		"subject mismatch":   {Kind: KindUser, Subject: "apikey:k", User: &User{Id: "user-admin"}, Roles: []string{RolePlatformAdmin}},
+	}
+	for name, id := range forbidden {
+		if w := call(withToken(s, id)); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "admin_required") {
+			t.Fatalf("%s: expected 403 admin_required, got %d %s", name, w.Code, w.Body.String())
+		}
+	}
+
+	// Legacy (unsigned) identities are never admins, even when allowed
+	v.AllowLegacy = true
+	legacy := func(r *http.Request) {
+		r.Header.Set(LegacyAuthHeader, `{"user":{"id":"user-admin"},"roles":["platform-admin"]}`)
+	}
+	if w := call(legacy); w.Code != http.StatusForbidden {
+		t.Fatalf("legacy: expected 403, got %d", w.Code)
+	}
+	legacyAdmin := &Identity{Kind: KindUser, Subject: "user-admin", User: &User{Id: "user-admin"}, Roles: []string{RolePlatformAdmin}, Legacy: true}
+	if legacyAdmin.IsPlatformAdmin() {
+		t.Fatal("a legacy identity must never be a platform admin")
+	}
+	var nilId *Identity
+	if nilId.IsPlatformAdmin() {
+		t.Fatal("nil identity")
+	}
+
+	// A token for another host is rejected before the role is looked at
+	v.Audiences = []string{"lambda.hola.cloud"}
+	tenantHost := admin
+	tenantHost.Audience = "customer.holacloud.app"
+	if w := call(withToken(s, tenantHost)); w.Code != http.StatusUnauthorized {
+		t.Fatalf("other audience: expected 401, got %d", w.Code)
+	}
+	ownHost := admin
+	ownHost.Audience = "lambda.hola.cloud"
+	if w := call(withToken(s, ownHost)); w.Code != 200 {
+		t.Fatalf("own audience: expected 200, got %d", w.Code)
 	}
 }
