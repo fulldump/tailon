@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -37,6 +38,9 @@ func (m *MemoryService) GetQueue(name string) (Queue, error) {
 }
 
 func (m *MemoryService) ListQueues() ([]string, error) {
+
+	m.QueuesMutex.RLock()
+	defer m.QueuesMutex.RUnlock()
 
 	result := []string{}
 
@@ -103,4 +107,17 @@ func (m *MemoryQueue) Read() (JSON, error) {
 	atomic.AddInt64(&m.Reads, 1)
 
 	return item, nil
+}
+
+// ReadContext is Read that gives up with ctx's error when ctx is done before
+// a message arrives, so a reader that went away does not take the next one.
+func (m *MemoryQueue) ReadContext(ctx context.Context) (JSON, error) {
+
+	select {
+	case item := <-m.Queue:
+		atomic.AddInt64(&m.Reads, 1)
+		return item, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }

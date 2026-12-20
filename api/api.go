@@ -97,9 +97,7 @@ func Build(version, staticsDir string, qs queue.Service) *box.B {
 	v1.Resource("/queues/{queue_id}").
 		WithActions(
 			box.Get(RetrieveQueue),
-			box.Delete(func() string {
-				return "delete queue"
-			}).WithName("DeleteQueue").WithInterceptors(RequireOwner),
+			box.Delete(DeleteQueue).WithInterceptors(RequireOwner),
 			// reading consumes messages: it is a mutation
 			box.Action(Read).WithInterceptors(RequireOwner),
 			box.ActionPost(Write).WithInterceptors(RequireOwner),
@@ -176,6 +174,38 @@ func errorBody(w http.ResponseWriter, e holaidentity.Error) map[string]holaident
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(e.Status)
 	return map[string]holaidentity.Error{"error": e}
+}
+
+// DeleteQueue removes a queue of the caller's project with its pending
+// messages: 204, or 404 queue_not_found.
+func DeleteQueue(ctx context.Context, w http.ResponseWriter) error {
+
+	queueName := box.GetUrlParameter(ctx, "queue_id")
+
+	err := GetQueueService(ctx).DeleteQueue(queueName)
+	if errors.Is(err, queue.ErrQueueNotFound) {
+		holaidentity.WriteError(w, errQueueNotFound(queueName))
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+func errQueueNotFound(name string) holaidentity.Error {
+	return holaidentity.Error{
+		Status:  http.StatusNotFound,
+		Code:    "queue_not_found",
+		Message: fmt.Sprintf("queue '%s' does not exist in this project", name),
+	}
+}
+
+// contextReader is a queue whose reads give up when ctx is done.
+type contextReader interface {
+	ReadContext(ctx context.Context) (queue.JSON, error)
 }
 
 func RetrieveQueue(ctx context.Context, w http.ResponseWriter) (map[string]any, error) {
@@ -298,6 +328,13 @@ func Read(ctx context.Context, w http.ResponseWriter, r *http.Request) error {
 
 	f, isFlusher := w.(http.Flusher)
 
+	// A reader that went away (closed the connection, aborted the fetch)
+	// must stop waiting: otherwise it would take the next message and lose it.
+	read := q.Read
+	if cq, ok := q.(contextReader); ok {
+		read = func() (queue.JSON, error) { return cq.ReadContext(r.Context()) }
+	}
+
 	for limit > 0 {
 		limit--
 
@@ -306,7 +343,10 @@ func Read(ctx context.Context, w http.ResponseWriter, r *http.Request) error {
 			break
 		}
 
-		message, err := q.Read()
+		message, err := read()
+		if r.Context().Err() != nil {
+			return nil // the client is gone
+		}
 		if err != nil {
 			return err // some error reading queue
 		}
