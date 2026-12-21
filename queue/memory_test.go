@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"context"
 	"testing"
 
 	"github.com/fulldump/biff"
@@ -105,4 +106,21 @@ func TestMemoryQueue_WriteAndRead(t *testing.T) {
 	item, errRead := q.Read()
 	biff.AssertNil(errRead)
 	biff.AssertEqualJson(item, map[string]interface{}{"my": "object"})
+}
+
+func TestMemoryQueue_ReadContext(t *testing.T) {
+
+	q := NewMemoryQueue()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := q.ReadContext(ctx)
+	biff.AssertEqual(err, context.Canceled)
+	biff.AssertEqual(q.Reads, int64(0))
+
+	biff.AssertNil(q.Write(JSON(`{"n":1}`)))
+	item, err := q.ReadContext(context.Background())
+	biff.AssertNil(err)
+	biff.AssertEqual(string(item), `{"n":1}`)
+	biff.AssertEqual(q.Reads, int64(1))
 }
