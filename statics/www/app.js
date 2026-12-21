@@ -343,6 +343,8 @@ async function toApiError(res) {
     if (res.status === 401) state.signedOut = true;
     if (res.status === 403 && err.code === 'project_required') state.noProject = true;
     if (res.status === 403 && err.code === 'forbidden') err.message = T.errors.forbidden;
+    // the hint of hola.cloud errors says what to do
+    else if (err.hint && e && e.message) err.message += '. ' + err.hint;
     return err;
 }
 
@@ -424,7 +426,11 @@ async function readStream(name, o) {
         const decoder = new TextDecoder();
         let buffer = '';
         for (;;) {
-            const chunk = await reader.read();
+            const chunk = await reader.read().catch(function (e) {
+                if (e && e.name === 'AbortError') throw e;
+                // the connection dropped while reading (the browser says "network error")
+                throw new ApiError(0, 'network', T.errors.network);
+            });
             if (chunk.done) break;
             arm();
             buffer += decoder.decode(chunk.value, { stream: true });
