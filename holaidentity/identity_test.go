@@ -1,4 +1,4 @@
-// Code copied from github.com/fulldump/glue2/holaidentity@45fcd9d by holaidentity/sync.sh. DO NOT EDIT.
+// Code copied from github.com/fulldump/glue2/holaidentity@312f920 by holaidentity/sync.sh. DO NOT EDIT.
 
 package holaidentity
 
@@ -154,6 +154,51 @@ func TestExportedErrors(t *testing.T) {
 	}
 	if _, ok := AsError(fmt.Errorf("plain")); ok {
 		t.Fatal("plain errors are not Error")
+	}
+}
+
+func TestDocsBase(t *testing.T) {
+	t.Cleanup(func() { SetDocsBase("") })
+	cases := []struct {
+		env  map[string]string
+		want string
+	}{
+		{map[string]string{}, "https://hola.cloud"},
+		{map[string]string{"HOLA_DOMAIN": "fulldump.net"}, "https://fulldump.net"},
+		{map[string]string{"HOLA_IDENTITY_AUDIENCE": "inceptiondb.fulldump.net"}, "https://fulldump.net"},
+		{map[string]string{"HOLA_IDENTITY_AUDIENCE": "127.0.0.1,instantlogs.fulldump.net"}, "https://fulldump.net"},
+		{map[string]string{"HOLA_IDENTITY_AUDIENCE": "lambda.localhost", "HOLA_PLATFORM_SCHEME": "http", "HOLA_PLATFORM_PORT": "19000"}, "http://localhost:19000"},
+		{map[string]string{"HOLA_DOMAIN": "hola.cloud", "HOLA_PLATFORM_PORT": "443"}, "https://hola.cloud"},
+		{map[string]string{"HOLA_DOCS_URL": "http://docs.example/", "HOLA_DOMAIN": "fulldump.net"}, "http://docs.example"},
+	}
+	for _, c := range cases {
+		for _, k := range []string{"HOLA_DOCS_URL", "HOLA_DOMAIN", "HOLA_IDENTITY_AUDIENCE", "HOLA_PLATFORM_SCHEME", "HOLA_PLATFORM_PORT"} {
+			t.Setenv(k, c.env[k])
+		}
+		if got := DocsBase(); got != c.want {
+			t.Errorf("%v: DocsBase() = %q, want %q", c.env, got, c.want)
+		}
+	}
+
+	SetDocsBase("https://example.net/")
+	if got := DocsURL(DocsIdentity); got != "https://example.net/docs/platform/identity/" {
+		t.Errorf("DocsURL = %q", got)
+	}
+	if got := DocsURL("https://other/x"); got != "https://other/x" {
+		t.Errorf("absolute DocsURL changed: %q", got)
+	}
+
+	w := httptest.NewRecorder()
+	e := ErrUnauthenticated
+	e.RequestId = "req-12345678"
+	WriteError(w, e)
+	body := w.Body.String()
+	if w.Code != 401 || !strings.Contains(body, `"docs_url":"https://example.net/docs/platform/identity/"`) ||
+		!strings.Contains(body, `"request_id":"req-12345678"`) {
+		t.Fatalf("WriteError = %d %s", w.Code, body)
+	}
+	if ErrUnauthenticated.DocsURL != DocsIdentity {
+		t.Fatal("WriteError mutated the standard error")
 	}
 }
 

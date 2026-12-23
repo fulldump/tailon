@@ -21,20 +21,20 @@ var (
 		Code:    "unauthenticated",
 		Message: "this endpoint requires authentication",
 		Hint:    "call it through hola.cloud with a session or with Api-Key/Api-Secret headers of a project API key",
-		DocsURL: "https://hola.cloud/docs/authentication",
+		DocsURL: holaidentity.DocsIdentity,
 	}
 	errProjectRequired = holaidentity.Error{
 		Status:  http.StatusForbidden,
 		Code:    "project_required",
 		Message: "queues belong to a project and none was selected",
 		Hint:    "use a project API key, or send the X-Project header with a project you belong to",
-		DocsURL: "https://hola.cloud/docs/projects",
+		DocsURL: holaidentity.DocsIdentity,
 	}
 	errNotOwner = holaidentity.Error{
 		Status:  http.StatusForbidden,
 		Code:    "forbidden",
 		Message: "only owners of the project can modify or consume its queues",
-		DocsURL: "https://hola.cloud/docs/projects",
+		DocsURL: holaidentity.DocsIdentity,
 	}
 )
 

@@ -1,4 +1,4 @@
-// Code copied from github.com/fulldump/glue2/holaidentity@45fcd9d by holaidentity/sync.sh. DO NOT EDIT.
+// Code copied from github.com/fulldump/glue2/holaidentity@312f920 by holaidentity/sync.sh. DO NOT EDIT.
 
 // Package holaidentity defines the identity that the hola.cloud gateway (Glue)
 // attaches to every request it proxies, and the tools services use to verify
