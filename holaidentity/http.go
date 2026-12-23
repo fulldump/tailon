@@ -1,4 +1,4 @@
-// Code copied from github.com/fulldump/glue2/holaidentity@45fcd9d by holaidentity/sync.sh. DO NOT EDIT.
+// Code copied from github.com/fulldump/glue2/holaidentity@312f920 by holaidentity/sync.sh. DO NOT EDIT.
 
 package holaidentity
 
@@ -6,9 +6,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"os"
 	"strings"
+	"sync/atomic"
 )
 
 // Legacy headers set by Glue before signed identities existed.
@@ -38,7 +40,12 @@ type Error struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
 	Hint    string `json:"hint,omitempty"`
+	// DocsURL is absolute, or a path of this installation's docs
+	// ("/docs/platform/identity/") that WriteError makes absolute with
+	// DocsBase.
 	DocsURL string `json:"docs_url,omitempty"`
+	// RequestId correlates the error with the logs of the request.
+	RequestId string `json:"request_id,omitempty"`
 }
 
 // Error implements the error interface, so handlers can return it.
@@ -71,8 +78,82 @@ func NotFound(message string) Error {
 	return Error{Status: http.StatusNotFound, Code: "not_found", Message: message}
 }
 
-// WriteError writes {"error": {...}} with the given status.
+// Documentation pages linked from the standard errors. They are paths: the
+// docs are served at the root domain of each installation.
+const (
+	DocsIdentity = "/docs/platform/identity/"
+	DocsPlatform = "/docs/platform/"
+)
+
+var docsBase atomic.Value // string, see SetDocsBase
+
+// SetDocsBase sets the base URL of the documentation of this installation,
+// e.g. "https://fulldump.net" or "http://localhost:19000". Empty: resolve it
+// again from the environment.
+func SetDocsBase(base string) {
+	docsBase.Store(strings.TrimRight(strings.TrimSpace(base), "/"))
+}
+
+// DocsBase returns the base URL of the documentation: SetDocsBase, else
+// HOLA_DOCS_URL, else https://<HOLA_DOMAIN> (HOLA_PLATFORM_SCHEME and
+// HOLA_PLATFORM_PORT are honoured), else the domain of the first
+// HOLA_IDENTITY_AUDIENCE ("inceptiondb.fulldump.net" -> fulldump.net), else
+// https://hola.cloud. Links must point at the installation that answered,
+// never at another one.
+func DocsBase() string {
+	if b, _ := docsBase.Load().(string); b != "" {
+		return b
+	}
+	return docsBaseFromEnv()
+}
+
+func docsBaseFromEnv() string {
+	if b := strings.TrimRight(strings.TrimSpace(os.Getenv("HOLA_DOCS_URL")), "/"); b != "" {
+		return b
+	}
+	domain := strings.ToLower(strings.TrimSpace(os.Getenv("HOLA_DOMAIN")))
+	if domain == "" {
+		for _, a := range strings.Split(os.Getenv("HOLA_IDENTITY_AUDIENCE"), ",") {
+			a = strings.ToLower(strings.TrimSpace(a))
+			// <service>.<domain>; a bare host (127.0.0.1) says nothing
+			i := strings.IndexByte(a, '.')
+			if i <= 0 || net.ParseIP(a) != nil {
+				continue
+			}
+			if d := a[i+1:]; strings.Contains(d, ".") || d == "localhost" {
+				domain = d
+				break
+			}
+		}
+	}
+	if domain == "" {
+		domain = "hola.cloud"
+	}
+	scheme := strings.TrimSpace(os.Getenv("HOLA_PLATFORM_SCHEME"))
+	if scheme == "" {
+		scheme = "https"
+	}
+	base := scheme + "://" + domain
+	if port := strings.TrimSpace(os.Getenv("HOLA_PLATFORM_PORT")); port != "" &&
+		!(scheme == "https" && port == "443") && !(scheme == "http" && port == "80") {
+		base += ":" + port
+	}
+	return base
+}
+
+// DocsURL returns the absolute URL of a documentation path of this
+// installation (see DocsBase). Absolute URLs are returned unchanged.
+func DocsURL(path string) string {
+	if path == "" || !strings.HasPrefix(path, "/") {
+		return path
+	}
+	return DocsBase() + path
+}
+
+// WriteError writes {"error": {...}} with the given status. A DocsURL path
+// is made absolute with DocsBase.
 func WriteError(w http.ResponseWriter, e Error) {
+	e.DocsURL = DocsURL(e.DocsURL)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(e.Status)
 	json.NewEncoder(w).Encode(map[string]Error{"error": e})
@@ -93,7 +174,7 @@ var (
 		Code:    "unauthenticated",
 		Message: "this endpoint requires authentication",
 		Hint:    "call it through hola.cloud with a session or with Api-Key/Api-Secret headers of a project API key",
-		DocsURL: "https://hola.cloud/docs/authentication",
+		DocsURL: DocsIdentity,
 	}
 	errInvalidIdentity = Error{
 		Status:  http.StatusUnauthorized,
@@ -106,7 +187,7 @@ var (
 		Code:    "project_required",
 		Message: "this endpoint acts on a project and none was selected",
 		Hint:    "use a project API key, or send the X-Project header with a project you belong to",
-		DocsURL: "https://hola.cloud/docs/projects",
+		DocsURL: DocsIdentity,
 	}
 )
 

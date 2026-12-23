@@ -25,7 +25,9 @@ id.IsOwner()   // may manage ProjectId
 id.RequestId   // log correlation, also in the X-Request-Id header
 ```
 
-`holaidentity.Require` and `holaidentity.RequireProject` protect handlers. They return the same uniform JSON errors as every other hola.cloud service (`{"error":{"code","message","hint","docs_url"}}`).
+`holaidentity.Require` and `holaidentity.RequireProject` protect handlers. They return the same uniform JSON errors as every other hola.cloud service (`{"error":{"code","message","hint","docs_url","request_id"}}`, `request_id` when there is one).
+
+`docs_url` must point at the docs of the installation that answered. Give `Error.DocsURL` a path (`holaidentity.DocsIdentity`, `"/docs/platform/"`): `WriteError` makes it absolute with `DocsBase()`, which is `SetDocsBase`, else `HOLA_DOCS_URL`, else `https://<HOLA_DOMAIN>`, else the domain of the first `HOLA_IDENTITY_AUDIENCE` (`inceptiondb.fulldump.net` → `https://fulldump.net`), else `https://hola.cloud`. Every path used must exist in the site (`site` tests check them).
 
 ## Rules for services
 
