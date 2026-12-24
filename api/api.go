@@ -47,6 +47,7 @@ type Client struct {
 	Reads     int64     `json:"reads"`
 	Writes    int64     `json:"writes"`
 	mode      string    // "reader" or "writer" (not part of the API)
+	stop      func()    // disconnects the client. Call it with activeClientsMutex
 }
 
 var activeClients = map[string]*Client{}
@@ -209,6 +210,11 @@ type contextReader interface {
 	ReadContext(ctx context.Context) (queue.JSON, error)
 }
 
+// contextWriter is a queue whose writes give up when ctx is done.
+type contextWriter interface {
+	WriteContext(ctx context.Context, item queue.JSON) error
+}
+
 func RetrieveQueue(ctx context.Context, w http.ResponseWriter) (map[string]any, error) {
 
 	queueName := box.GetUrlParameter(ctx, "queue_id")
@@ -238,6 +244,11 @@ func Write(ctx context.Context, w http.ResponseWriter, r *http.Request) error {
 
 	queueName := box.GetUrlParameter(ctx, "queue_id")
 
+	// done when the project is purged (not when the client goes: what it
+	// sent is still written)
+	purged, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
 	c := &Client{
 		Id:        uuid.New().String(),
 		ProjectId: projectId(ctx),
@@ -247,6 +258,11 @@ func Write(ctx context.Context, w http.ResponseWriter, r *http.Request) error {
 		Reads:     0,
 		Writes:    0,
 		mode:      "writer",
+		stop: func() {
+			cancel()
+			// stop waiting for the rest of the body
+			http.NewResponseController(w).SetReadDeadline(time.Now())
+		},
 	}
 
 	activeClientsMutex.Lock()
@@ -268,20 +284,27 @@ func Write(ctx context.Context, w http.ResponseWriter, r *http.Request) error {
 
 	j := json.NewDecoder(r.Body)
 
+	write := q.Write
+	if cq, ok := q.(contextWriter); ok {
+		write = func(message queue.JSON) error { return cq.WriteContext(purged, message) }
+	}
+
 	for {
 		message := queue.JSON{}
 
 		err := j.Decode(&message)
+		if err == nil {
+			err = write(message)
+		}
+		if purged.Err() != nil {
+			holaidentity.WriteError(w, errQueueNotFound(queueName))
+			return nil
+		}
 		if err == io.EOF {
 			return nil // all is ok
 		}
 		if err != nil {
-			return err // some error decoding
-		}
-
-		err = q.Write(message)
-		if err != nil {
-			return err // somme error writting to queue
+			return err // some error decoding or writing to the queue
 		}
 
 		c.Writes++
@@ -293,6 +316,10 @@ func Read(ctx context.Context, w http.ResponseWriter, r *http.Request) error {
 
 	queueName := box.GetUrlParameter(ctx, "queue_id")
 
+	// done when the client goes or the project is purged
+	reading, cancel := context.WithCancel(r.Context())
+	defer cancel()
+
 	c := &Client{
 		Id:        uuid.New().String(),
 		ProjectId: projectId(ctx),
@@ -302,6 +329,7 @@ func Read(ctx context.Context, w http.ResponseWriter, r *http.Request) error {
 		Reads:     0,
 		Writes:    0,
 		mode:      "reader",
+		stop:      cancel,
 	}
 
 	activeClientsMutex.Lock()
@@ -335,7 +363,7 @@ func Read(ctx context.Context, w http.ResponseWriter, r *http.Request) error {
 	// must stop waiting: otherwise it would take the next message and lose it.
 	read := q.Read
 	if cq, ok := q.(contextReader); ok {
-		read = func() (queue.JSON, error) { return cq.ReadContext(r.Context()) }
+		read = func() (queue.JSON, error) { return cq.ReadContext(reading) }
 	}
 
 	for limit > 0 {
@@ -347,7 +375,7 @@ func Read(ctx context.Context, w http.ResponseWriter, r *http.Request) error {
 		}
 
 		message, err := read()
-		if r.Context().Err() != nil {
+		if reading.Err() != nil {
 			return nil // the client is gone
 		}
 		if err != nil {

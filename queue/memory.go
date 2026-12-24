@@ -110,6 +110,19 @@ func (m *MemoryQueue) Write(item JSON) error {
 	return nil
 }
 
+// WriteContext is Write that gives up with ctx's error when ctx is done while
+// the queue is full.
+func (m *MemoryQueue) WriteContext(ctx context.Context, item JSON) error {
+
+	select {
+	case m.Queue <- item:
+		atomic.AddInt64(&m.Writes, 1)
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 func (m *MemoryQueue) Read() (JSON, error) {
 
 	item := <-m.Queue
