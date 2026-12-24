@@ -41,7 +41,8 @@ type adminResourcesResponse struct {
 	GeneratedAt string           `json:"generated_at"`
 }
 
-// WithAdminResources serves the admin resources route in front of the box
+// WithAdminResources serves the admin resources route (and the purge of
+// deleted projects, see projectPurgeRoute) in front of the box
 // API, whose /v1 interceptors (RequireProject) would reject a platform
 // admin identity, which never carries a tenant project. The route has its
 // own authorization, holaidentity.RequirePlatformAdmin: 401 without a valid
@@ -49,7 +50,14 @@ type adminResourcesResponse struct {
 // result with the identity verifier (Verifier.Middleware, with audiences).
 func WithAdminResources(next http.Handler, qs queue.Service) http.Handler {
 	admin := holaidentity.RequirePlatformAdmin(adminResourcesHandler(qs))
+	purge := projectPurgeRoute("queues", func(project string) (map[string]int64, bool, error) {
+		return purgeProject(qs, project)
+	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == projectPurgePath {
+			purge(w, r) // with its own authorization: only Glue
+			return
+		}
 		if r.URL.Path != adminResourcesPath {
 			next.ServeHTTP(w, r)
 			return
