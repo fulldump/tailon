@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -210,6 +211,17 @@ type contextReader interface {
 	ReadContext(ctx context.Context) (queue.JSON, error)
 }
 
+// unreader is a queue that takes back, as its first message, one that was read
+// and could not be delivered.
+type unreader interface {
+	Unread(item queue.JSON)
+}
+
+// tryReader is a queue that can be read without waiting.
+type tryReader interface {
+	TryRead() (queue.JSON, bool)
+}
+
 // contextWriter is a queue whose writes give up when ctx is done.
 type contextWriter interface {
 	WriteContext(ctx context.Context, item queue.JSON) error
@@ -232,9 +244,7 @@ func RetrieveQueue(ctx context.Context, w http.ResponseWriter) (map[string]any, 
 	}
 
 	if memq, ok := q.(*queue.MemoryQueue); ok {
-		result["len"] = len(memq.Queue)
-		result["reads"] = memq.Reads
-		result["writes"] = memq.Writes
+		result["len"], result["writes"], result["reads"] = memq.Stats()
 	}
 
 	return result, nil
@@ -312,9 +322,51 @@ func Write(ctx context.Context, w http.ResponseWriter, r *http.Request) error {
 
 }
 
+// maxReadWait is the longest Wait of a read: a longer one counts as this.
+const maxReadWait = 5 * time.Minute
+
+// maxReadBody is the most that a read discards of its (meaningless) body.
+const maxReadBody = 64 << 10
+
+// readWait parses the Wait header, a Go duration ("20s"): the total time of
+// the read. set is false without the header.
+func readWait(r *http.Request) (wait time.Duration, set bool, invalid *holaidentity.Error) {
+	value := strings.TrimSpace(r.Header.Get("Wait"))
+	if value == "" {
+		return 0, false, nil
+	}
+	wait, err := time.ParseDuration(value)
+	if err != nil || wait < 0 {
+		return 0, false, &holaidentity.Error{
+			Status:  http.StatusBadRequest,
+			Code:    "invalid_wait",
+			Message: fmt.Sprintf("invalid Wait header %.40q", value),
+			Hint:    "use a duration with its unit, for example 'Wait: 20s' or 'Wait: 500ms'; 'Wait: 0s' reads only what is already in the queue",
+		}
+	}
+	if wait > maxReadWait {
+		wait = maxReadWait
+	}
+	return wait, true, nil
+}
+
+// Read sends messages, one per line, as they arrive. It ends after Limit
+// messages (default 1000) or, with the Wait header, when that time is over:
+// 200 with what it has sent, which may be nothing.
+//
+// A message is delivered once it is written to the connection. If the client
+// is known to be gone, or the write fails, it goes back to the front of the
+// queue. One written just before the server notices that the client has left
+// is lost: there is no acknowledgement.
 func Read(ctx context.Context, w http.ResponseWriter, r *http.Request) error {
 
 	queueName := box.GetUrlParameter(ctx, "queue_id")
+
+	wait, hasWait, invalid := readWait(r)
+	if invalid != nil {
+		holaidentity.WriteError(w, *invalid)
+		return nil
+	}
 
 	// done when the client goes or the project is purged
 	reading, cancel := context.WithCancel(r.Context())
@@ -355,15 +407,34 @@ func Read(ctx context.Context, w http.ResponseWriter, r *http.Request) error {
 		limit = l
 	}
 
-	// j := json.NewEncoder(w)
+	// net/http does not notice that the client left while there is a body to
+	// read
+	if r.ContentLength > 0 && r.ContentLength <= maxReadBody {
+		io.Copy(io.Discard, r.Body)
+	}
 
-	f, isFlusher := w.(http.Flusher)
+	// waiting is done when reading is, or when Wait is over
+	waiting := reading
+	if hasWait {
+		var stop context.CancelFunc
+		waiting, stop = context.WithTimeout(reading, wait)
+		defer stop()
+		w.WriteHeader(http.StatusOK) // also without messages
+	}
 
 	// A reader that went away (closed the connection, aborted the fetch)
 	// must stop waiting: otherwise it would take the next message and lose it.
 	read := q.Read
 	if cq, ok := q.(contextReader); ok {
-		read = func() (queue.JSON, error) { return cq.ReadContext(reading) }
+		read = func() (queue.JSON, error) { return cq.ReadContext(waiting) }
+	}
+	if tq, ok := q.(tryReader); ok && hasWait && wait == 0 {
+		read = func() (queue.JSON, error) {
+			if message, ok := tq.TryRead(); ok {
+				return message, nil
+			}
+			return nil, context.DeadlineExceeded
+		}
 	}
 
 	for limit > 0 {
@@ -375,27 +446,37 @@ func Read(ctx context.Context, w http.ResponseWriter, r *http.Request) error {
 		}
 
 		message, err := read()
-		if reading.Err() != nil {
-			return nil // the client is gone
-		}
 		if err != nil {
+			if waiting.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
+				return nil // the client is gone, or Wait is over
+			}
 			return err // some error reading queue
 		}
 
-		c.Reads++
-
-		w.Write(message)
-		w.Write([]byte("\n"))
-
-		// err = j.Encode(message)
-		// if err != nil {
-		// 	return err // some error encoding response
-		// }
-
-		if isFlusher {
-			f.Flush()
+		if reading.Err() != nil || sendMessage(w, message) != nil {
+			if uq, ok := q.(unreader); ok {
+				uq.Unread(message)
+			}
+			return nil // the client is gone
 		}
+
+		c.Reads++
 	}
 
 	return nil
+}
+
+// sendMessage writes a message to the connection, not just to its buffer.
+func sendMessage(w http.ResponseWriter, message queue.JSON) error {
+	if _, err := w.Write(message); err != nil {
+		return err
+	}
+	if _, err := w.Write([]byte("\n")); err != nil {
+		return err
+	}
+	err := http.NewResponseController(w).Flush()
+	if errors.Is(err, http.ErrNotSupported) {
+		return nil
+	}
+	return err
 }
