@@ -25,7 +25,10 @@ Tailon runs behind the hola.cloud gateway (Glue). Clients authenticate against G
 - Every `/v1` endpoint requires an identity with a project: anonymous calls get `401 unauthenticated`, identities without project `403 project_required`.
 - Queues belong to the caller's project. Each project has its own namespace, so two projects can both have a `jobs` queue, and queues of other projects answer `404`.
 - `DELETE /v1/queues/<name>` removes the queue and its pending messages (`204`, or `404 queue_not_found`).
-- A read stops as soon as its client goes away, so an aborted read never takes the next message.
+- `GET /v1/queues/<name>:read` sends messages, one per line, as they arrive. Headers:
+  - `Limit: 10`: ends after that many messages (default 1000).
+  - `Wait: 20s`: total time of the read, a Go duration. When it is over the read ends normally: `200` with what it has sent, possibly nothing. At most 5 minutes (a longer one counts as 5 minutes); `Wait: 0s` reads only what is already in the queue. `400 invalid_wait` if it is not a duration. Without the header the read waits until `Limit`, with no time limit.
+- A read stops as soon as its client goes away, so an aborted read does not take the next message. A message that was taken but could not be written to the connection goes back to the front of the queue (then a client that got part of it may see it twice). There is no acknowledgement: a message written just before the server notices that the client has left is lost, and so are the ones a client receives and does not process. Queues live in memory: a restart empties them.
 - Creating, deleting, writing and reading (reading consumes messages) require owner rights on the project (every member and project API key today), otherwise `403 forbidden`. Listing and retrieving queues only need membership.
 - `GET /v1/clients` only lists the active readers/writers of the caller's project.
 - `GET /me` describes the verified caller (`kind`, `subject`, `project_id`, `roles`, `user`, `api_key`); it needs an identity but no project.
