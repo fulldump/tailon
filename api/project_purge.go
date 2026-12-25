@@ -130,7 +130,7 @@ func purgeProject(qs queue.Service, project string) (deleted map[string]int64, d
 		deleted["queue"]++
 		if mq, ok := q.(*queue.MemoryQueue); ok {
 			pending, _, _ := mq.Stats()
-			deleted["message"] += int64(pending)
+			deleted["message"] += int64(pending + mq.Reserved())
 		}
 	}
 

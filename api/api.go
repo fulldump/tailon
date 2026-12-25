@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -104,6 +105,8 @@ func Build(version, staticsDir string, qs queue.Service) *box.B {
 			// reading consumes messages: it is a mutation
 			box.Action(Read).WithInterceptors(RequireOwner),
 			box.ActionPost(Write).WithInterceptors(RequireOwner),
+			box.ActionPost(Ack).WithInterceptors(RequireOwner),
+			box.ActionPost(Nack).WithInterceptors(RequireOwner),
 		)
 
 	b.Resource("/release").
@@ -145,7 +148,7 @@ func CreateQueue(ctx context.Context, input CreateQueueInput, w http.ResponseWri
 
 	s := GetQueueService(ctx)
 
-	response, err := s.CreateQueue(input.Name)
+	_, err := s.CreateQueue(input.Name)
 	if errors.Is(err, queue.ErrInvalidQueueName) {
 		return errorBody(w, holaidentity.Error{
 			Status:  http.StatusBadRequest,
@@ -167,7 +170,7 @@ func CreateQueue(ctx context.Context, input CreateQueueInput, w http.ResponseWri
 
 	w.WriteHeader(http.StatusCreated)
 
-	return response, nil
+	return nil, nil
 }
 
 // errorBody sends e's status and returns the uniform hola.cloud error body
@@ -206,27 +209,6 @@ func errQueueNotFound(name string) holaidentity.Error {
 	}
 }
 
-// contextReader is a queue whose reads give up when ctx is done.
-type contextReader interface {
-	ReadContext(ctx context.Context) (queue.JSON, error)
-}
-
-// unreader is a queue that takes back, as its first message, one that was read
-// and could not be delivered.
-type unreader interface {
-	Unread(item queue.JSON)
-}
-
-// tryReader is a queue that can be read without waiting.
-type tryReader interface {
-	TryRead() (queue.JSON, bool)
-}
-
-// contextWriter is a queue whose writes give up when ctx is done.
-type contextWriter interface {
-	WriteContext(ctx context.Context, item queue.JSON) error
-}
-
 func RetrieveQueue(ctx context.Context, w http.ResponseWriter) (map[string]any, error) {
 
 	queueName := box.GetUrlParameter(ctx, "queue_id")
@@ -245,6 +227,7 @@ func RetrieveQueue(ctx context.Context, w http.ResponseWriter) (map[string]any, 
 
 	if memq, ok := q.(*queue.MemoryQueue); ok {
 		result["len"], result["writes"], result["reads"] = memq.Stats()
+		result["reserved"] = memq.Reserved()
 	}
 
 	return result, nil
@@ -294,17 +277,18 @@ func Write(ctx context.Context, w http.ResponseWriter, r *http.Request) error {
 
 	j := json.NewDecoder(r.Body)
 
-	write := q.Write
-	if cq, ok := q.(contextWriter); ok {
-		write = func(message queue.JSON) error { return cq.WriteContext(purged, message) }
-	}
-
 	for {
 		message := queue.JSON{}
 
 		err := j.Decode(&message)
 		if err == nil {
-			err = write(message)
+			err = q.WriteContext(purged, message)
+		}
+		if err != nil {
+			// what came before is written, whatever this is
+			if commitErr := q.Commit(); commitErr != nil && err == io.EOF {
+				err = commitErr
+			}
 		}
 		if purged.Err() != nil {
 			holaidentity.WriteError(w, errQueueNotFound(queueName))
@@ -350,6 +334,39 @@ func readWait(r *http.Request) (wait time.Duration, set bool, invalid *holaident
 	return wait, true, nil
 }
 
+// Limits of the Ack header.
+const (
+	minReadAck = time.Second
+	maxReadAck = 12 * time.Hour
+)
+
+// readAck parses the Ack header, a Go duration ("30s"): how long the messages
+// of the read are reserved. 0 without the header.
+func readAck(r *http.Request) (ack time.Duration, invalid *holaidentity.Error) {
+	values := r.Header.Values("Ack")
+	if len(values) == 0 {
+		return 0, nil
+	}
+	value := strings.TrimSpace(values[0])
+	ack, err := time.ParseDuration(value)
+	if err != nil || len(values) > 1 || ack < minReadAck || ack > maxReadAck {
+		return 0, &holaidentity.Error{
+			Status:  http.StatusBadRequest,
+			Code:    "invalid_ack",
+			Message: fmt.Sprintf("invalid Ack header %.40q", value),
+			Hint:    "use a duration between 1s and 12h, for example 'Ack: 30s'",
+		}
+	}
+	return ack, nil
+}
+
+// reservedMessage is each line of a read with Ack.
+type reservedMessage struct {
+	Receipt    string     `json:"receipt"`
+	Deliveries int        `json:"deliveries"`
+	Message    queue.JSON `json:"message"`
+}
+
 // Read sends messages, one per line, as they arrive. It ends after Limit
 // messages (default 1000) or, with the Wait header, when that time is over:
 // 200 with what it has sent, which may be nothing.
@@ -357,12 +374,22 @@ func readWait(r *http.Request) (wait time.Duration, set bool, invalid *holaident
 // A message is delivered once it is written to the connection. If the client
 // is known to be gone, or the write fails, it goes back to the front of the
 // queue. One written just before the server notices that the client has left
-// is lost: there is no acknowledgement.
+// is lost.
+//
+// With the Ack header messages are only reserved, for that time: they go back
+// to the front of the queue unless their receipt is sent to :ack. They also go
+// back if the client leaves before the end of the read.
 func Read(ctx context.Context, w http.ResponseWriter, r *http.Request) error {
 
 	queueName := box.GetUrlParameter(ctx, "queue_id")
 
 	wait, hasWait, invalid := readWait(r)
+	if invalid != nil {
+		holaidentity.WriteError(w, *invalid)
+		return nil
+	}
+
+	ack, invalid := readAck(r)
 	if invalid != nil {
 		holaidentity.WriteError(w, *invalid)
 		return nil
@@ -424,16 +451,13 @@ func Read(ctx context.Context, w http.ResponseWriter, r *http.Request) error {
 
 	// A reader that went away (closed the connection, aborted the fetch)
 	// must stop waiting: otherwise it would take the next message and lose it.
-	read := q.Read
-	if cq, ok := q.(contextReader); ok {
-		read = func() (queue.JSON, error) { return cq.ReadContext(waiting) }
-	}
-	if tq, ok := q.(tryReader); ok && hasWait && wait == 0 {
-		read = func() (queue.JSON, error) {
-			if message, ok := tq.TryRead(); ok {
+	take := func() (queue.Message, error) { return q.Take(waiting, c.Id, ack) }
+	if hasWait && wait == 0 {
+		take = func() (queue.Message, error) {
+			if message, ok := q.TryTake(c.Id, ack); ok {
 				return message, nil
 			}
-			return nil, context.DeadlineExceeded
+			return queue.Message{}, context.DeadlineExceeded
 		}
 	}
 
@@ -445,25 +469,47 @@ func Read(ctx context.Context, w http.ResponseWriter, r *http.Request) error {
 			break
 		}
 
-		message, err := read()
+		message, err := take()
 		if err != nil {
+			if reading.Err() != nil {
+				q.Release(c.Id) // the client is gone
+				return nil
+			}
 			if waiting.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
-				return nil // the client is gone, or Wait is over
+				return nil // Wait is over
 			}
 			return err // some error reading queue
 		}
 
-		if reading.Err() != nil || sendMessage(w, message) != nil {
-			if uq, ok := q.(unreader); ok {
-				uq.Unread(message)
-			}
-			return nil // the client is gone
+		data := message.Data
+		if ack > 0 {
+			data, err = encodeReserved(message)
+		}
+		if err != nil || reading.Err() != nil || sendMessage(w, data) != nil {
+			q.Release(c.Id)
+			return err // or the client is gone
+		}
+		if ack == 0 {
+			q.Done(message)
 		}
 
 		c.Reads++
 	}
 
 	return nil
+}
+
+// encodeReserved returns the line of a message, without its end.
+func encodeReserved(message queue.Message) (queue.JSON, error) {
+	line := &bytes.Buffer{}
+	e := json.NewEncoder(line)
+	e.SetEscapeHTML(false)
+	err := e.Encode(reservedMessage{
+		Receipt:    message.Receipt,
+		Deliveries: message.Deliveries,
+		Message:    message.Data,
+	})
+	return bytes.TrimSuffix(line.Bytes(), []byte("\n")), err
 }
 
 // sendMessage writes a message to the connection, not just to its buffer.
@@ -479,4 +525,55 @@ func sendMessage(w http.ResponseWriter, message queue.JSON) error {
 		return nil
 	}
 	return err
+}
+
+// maxReceiptsBody is the longest body of Ack and Nack: more than enough for
+// all the messages that a queue can have reserved.
+const maxReceiptsBody = 1 << 20
+
+// Ack removes from the queue the messages of the given receipts:
+//
+//	{"receipts": ["…"]} -> 200 {"acked": 1, "unknown": []}
+//
+// unknown are the receipts that are not valid, or not any more: their
+// messages went back to the queue, or were already acknowledged.
+func Ack(ctx context.Context, w http.ResponseWriter, r *http.Request) (any, error) {
+	return settle(ctx, w, r, "acked", queue.Queue.Ack)
+}
+
+// Nack is Ack that gives the messages back to the front of the queue.
+func Nack(ctx context.Context, w http.ResponseWriter, r *http.Request) (any, error) {
+	return settle(ctx, w, r, "nacked", queue.Queue.Nack)
+}
+
+func settle(ctx context.Context, w http.ResponseWriter, r *http.Request, counter string,
+	do func(q queue.Queue, receipts []string) (n int, unknown []string, err error)) (any, error) {
+
+	queueName := box.GetUrlParameter(ctx, "queue_id")
+
+	q, err := GetQueueService(ctx).GetQueue(queueName)
+	if errors.Is(err, queue.ErrQueueNotFound) {
+		return errorBody(w, errQueueNotFound(queueName)), nil
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	input := struct {
+		Receipts []string `json:"receipts"`
+	}{}
+	err = json.NewDecoder(http.MaxBytesReader(w, r.Body, maxReceiptsBody)).Decode(&input)
+	if err != nil || len(input.Receipts) == 0 {
+		return errorBody(w, holaidentity.Error{
+			Status:  http.StatusBadRequest,
+			Code:    "invalid_body",
+			Message: `the body must be {"receipts": ["<receipt>", ...]}, at most 1 MiB`,
+		}), nil
+	}
+
+	n, unknown, err := do(q, input.Receipts)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{counter: n, "unknown": unknown}, nil
 }

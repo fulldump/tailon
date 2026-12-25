@@ -5,6 +5,8 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/fulldump/goconfig"
 
@@ -16,15 +18,18 @@ import (
 var VERSION = "dev"
 
 type Config struct {
-	HttpAddr string `usage:"Service address"`
-	Statics  string `usage:"statics directory or http address"`
-	Version  bool   `usage:"Show version and exit"`
+	HttpAddr   string `usage:"Service address"`
+	Statics    string `usage:"statics directory or http address"`
+	DataDir    string `usage:"directory where queues are saved"`
+	SyncWrites bool   `usage:"wait for the disk on each write, ack and nack (slower): otherwise a power failure loses the last second"`
+	Version    bool   `usage:"Show version and exit"`
 }
 
 func main() {
 
 	c := &Config{
 		HttpAddr: ":8080",
+		DataDir:  "data",
 	}
 	goconfig.Read(c)
 
@@ -45,7 +50,10 @@ func main() {
 		verifier.AllowLegacy = true
 	}
 
-	queueService := queue.NewMemoryService()
+	queueService, err := queue.NewDiskService(c.DataDir, c.SyncWrites)
+	if err != nil {
+		log.Fatalln("ERROR: queues:", err)
+	}
 
 	b := api.Build(VERSION, c.Statics, queueService)
 
@@ -62,6 +70,20 @@ func main() {
 		Handler: verifier.Middleware(api.WithAdminResources(b, queueService)),
 	}
 
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-signals
+		signal.Stop(signals) // another one ends it at once
+		s.Close()
+	}()
+
 	fmt.Println("Server listening on", s.Addr)
-	s.ListenAndServe()
+	serveErr := s.ListenAndServe()
+	if err := queueService.Close(); err != nil {
+		log.Println("ERROR:", err)
+	}
+	if serveErr != http.ErrServerClosed {
+		log.Fatalln("ERROR:", serveErr)
+	}
 }
