@@ -20,7 +20,7 @@ Api-Secret: my-api-secret
 
 
 HTTP/1.1 200 OK
-Content-Length: 49
+Content-Length: 62
 Content-Type: application/json
 Date: Mon, 15 Aug 2022 02:08:13 GMT
 
@@ -28,6 +28,7 @@ Date: Mon, 15 Aug 2022 02:08:13 GMT
     "len": 0,
     "name": "my-queue",
     "reads": 0,
+    "reserved": 0,
     "writes": 0
 }
 ```

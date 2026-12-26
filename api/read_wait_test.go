@@ -138,8 +138,8 @@ type leavingQueue struct {
 	leave func()
 }
 
-func (q *leavingQueue) ReadContext(ctx context.Context) (queue.JSON, error) {
-	message, err := q.MemoryQueue.ReadContext(ctx)
+func (q *leavingQueue) Take(ctx context.Context, reader string, ack time.Duration) (queue.Message, error) {
+	message, err := q.MemoryQueue.Take(ctx, reader, ack)
 	q.leave()
 	return message, err
 }

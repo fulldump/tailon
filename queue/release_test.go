@@ -8,14 +8,15 @@ import (
 	"time"
 )
 
-func TestUnreadGoesFirst(t *testing.T) {
-	q := &MemoryQueue{Queue: make(chan JSON, 3), wakeup: make(chan struct{}, 1)}
+func TestReleasedGoesFirst(t *testing.T) {
+	q := NewMemoryQueue()
+	q.MaxMessages = 3
 	for i := 0; i < 3; i++ {
 		q.Write(JSON(fmt.Sprint(i)))
 	}
-	first, _ := q.Read()
-	q.Write(JSON("3")) // full again
-	q.Unread(first)    // does not block
+	q.TryTake("reader", 0)
+	q.Write(JSON("3"))  // full again
+	q.Release("reader") // does not block
 	if pending, writes, reads := q.Stats(); pending != 4 || writes != 4 || reads != 0 {
 		t.Fatalf("stats: %d %d %d", pending, writes, reads)
 	}
@@ -24,29 +25,29 @@ func TestUnreadGoesFirst(t *testing.T) {
 			t.Fatalf("got %s, want %d", item, i)
 		}
 	}
-	if item, ok := q.TryRead(); ok {
-		t.Fatalf("empty queue: %s", item)
+	if item, ok := q.TryTake("", 0); ok {
+		t.Fatalf("empty queue: %s", item.Data)
 	}
 	if pending, _, reads := q.Stats(); pending != 0 || reads != 4 {
 		t.Fatalf("stats: %d %d", pending, reads)
 	}
 }
 
-func TestReadContextDoneTakesNothing(t *testing.T) {
+func TestTakeDoneTakesNothing(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	q := NewMemoryQueue()
 	q.Write(JSON("1"))
 	for i := 0; i < 100; i++ { // select chooses at random
-		if item, err := q.ReadContext(ctx); err == nil {
-			t.Fatalf("took %s", item)
+		if item, err := q.Take(ctx, "", 0); err == nil {
+			t.Fatalf("took %s", item.Data)
 		}
 	}
 }
 
 // Every message arrives once, whatever is given back, also to readers that
 // were already waiting.
-func TestUnreadWithConcurrentReaders(t *testing.T) {
+func TestReleaseWithConcurrentReaders(t *testing.T) {
 	const total = 5000
 	q := NewMemoryQueue()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -56,19 +57,21 @@ func TestUnreadWithConcurrentReaders(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
 		wg.Add(1)
+		reader := fmt.Sprint(i)
 		go func() {
 			defer wg.Done()
 			for n := 0; ; n++ {
-				item, err := q.ReadContext(ctx)
+				item, err := q.Take(ctx, reader, 0)
 				if err != nil {
 					return
 				}
 				if n%3 == 0 {
-					q.Unread(item)
+					q.Release(reader)
 					continue
 				}
+				q.Done(item)
 				mu.Lock()
-				seen[string(item)]++
+				seen[string(item.Data)]++
 				if len(seen) == total {
 					cancel()
 				}

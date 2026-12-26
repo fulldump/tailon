@@ -31,17 +31,11 @@ func (f *failingQueues) DeleteQueue(name string) error {
 	return f.MemoryService.DeleteQueue(name)
 }
 
-// smallQueue: a real one reserves room for 10 million messages, several GB
-// each with the race detector.
-func smallQueue() *queue.MemoryQueue {
-	return &queue.MemoryQueue{Queue: make(chan queue.JSON, 2000), Created: time.Now()}
-}
-
 func newPurgeQueues(t *testing.T, names ...string) *failingQueues {
 	t.Helper()
 	qs := &failingQueues{MemoryService: queue.NewMemoryService()}
 	for _, name := range names {
-		q := smallQueue()
+		q := queue.NewMemoryQueue()
 		qs.Queues[name] = q
 		q.Write(queue.JSON(`{"n":1}`))
 	}
@@ -84,10 +78,11 @@ func TestProjectPurge(t *testing.T) {
 // ones of other projects are not), and until they go it is not done.
 func TestProjectPurge_Clients(t *testing.T) {
 	qs := newPurgeQueues(t)
-	full := &queue.MemoryQueue{Queue: make(chan queue.JSON)} // a write waits for a reader
+	full := queue.NewMemoryQueue()
+	full.MaxMessages = 0 // writes wait
 	qs.Queues["project-a/full"] = full
-	qs.Queues["project-a/empty"] = smallQueue()
-	qs.Queues["project-a-2/empty"] = smallQueue()
+	qs.Queues["project-a/empty"] = queue.NewMemoryQueue()
+	qs.Queues["project-a-2/empty"] = queue.NewMemoryQueue()
 	g := newPurgeGlue(t, func(v *holaidentity.Verifier) http.Handler {
 		return v.Middleware(WithAdminResources(Build("test", "", qs), qs))
 	})

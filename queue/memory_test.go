@@ -108,19 +108,19 @@ func TestMemoryQueue_WriteAndRead(t *testing.T) {
 	biff.AssertEqualJson(item, map[string]interface{}{"my": "object"})
 }
 
-func TestMemoryQueue_ReadContext(t *testing.T) {
+func TestMemoryQueue_Take(t *testing.T) {
 
 	q := NewMemoryQueue()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err := q.ReadContext(ctx)
+	_, err := q.Take(ctx, "", 0)
 	biff.AssertEqual(err, context.Canceled)
 	biff.AssertEqual(q.Reads, int64(0))
 
 	biff.AssertNil(q.Write(JSON(`{"n":1}`)))
-	item, err := q.ReadContext(context.Background())
+	item, err := q.Take(context.Background(), "", 0)
 	biff.AssertNil(err)
-	biff.AssertEqual(string(item), `{"n":1}`)
+	biff.AssertEqual(string(item.Data), `{"n":1}`)
 	biff.AssertEqual(q.Reads, int64(1))
 }
