@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/fulldump/tailon/holaidentity"
+	"github.com/fulldump/tailon/projectmove"
 	"github.com/fulldump/tailon/queue"
 )
 
@@ -42,7 +43,8 @@ type adminResourcesResponse struct {
 }
 
 // WithAdminResources serves the admin resources route (and the purge of
-// deleted projects, see projectPurgeRoute) in front of the box
+// deleted projects, see projectPurgeRoute, and the moves of projects to
+// another server, see projectMove) in front of the box
 // API, whose /v1 interceptors (RequireProject) would reject a platform
 // admin identity, which never carries a tenant project. The route has its
 // own authorization, holaidentity.RequirePlatformAdmin: 401 without a valid
@@ -53,9 +55,14 @@ func WithAdminResources(next http.Handler, qs queue.Service) http.Handler {
 	purge := projectPurgeRoute("queues", func(project string) (map[string]int64, bool, error) {
 		return purgeProject(qs, project)
 	})
+	move := projectmove.Handler(projectMove(qs))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == projectPurgePath {
 			purge(w, r) // with its own authorization: only Glue
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, projectmove.Prefix) {
+			move(w, r) // the same
 			return
 		}
 		if r.URL.Path != adminResourcesPath {

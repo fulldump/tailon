@@ -66,6 +66,8 @@ Queues are in memory and also in the data directory (`-datadir`), and they are l
 
 Each queue is one file, `<sha256 of project/name>.queue`: a log with a checksum in every record (see `queue/disk.go`). An incomplete end is dropped at startup, with a warning. The log is rewritten in the background when more than half of it, and more than 1 MiB, is of messages already consumed; that needs space for a second copy of what is pending. Deleting a queue, or purging its project, deletes its file. Only one process can use a data directory. A copy of the directory is a valid backup.
 
+Glue moves a project to another server with `/v1/admin/projects/move/{export,import,discard}` (see `api/project_move.go` and glue2 `docs/project-move.md`). It is like a restart: reserved messages are pending again, with their `deliveries`, and old receipts are not valid.
+
 An installation without a data directory starts with one that is empty. Versions without `-datadir` ignore it: after going back to one of them and forward again, the messages that were pending the first time are there again.
 
 ### Namespace scheme

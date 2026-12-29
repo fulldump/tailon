@@ -34,12 +34,13 @@ type namespacedService struct {
 	prefix string
 }
 
-func validQueueName(name string) bool {
+// ValidName tells if a queue of a project can have this name.
+func ValidName(name string) bool {
 	return name != "" && !strings.Contains(name, NamespaceSeparator)
 }
 
 func (n *namespacedService) GetQueue(name string) (Queue, error) {
-	if !validQueueName(name) {
+	if !ValidName(name) {
 		return nil, fmt.Errorf("queue '%s' %w", name, ErrQueueNotFound)
 	}
 	q, err := n.s.GetQueue(n.prefix + name)
@@ -60,7 +61,7 @@ func (n *namespacedService) ListQueues() ([]string, error) {
 			continue
 		}
 		name := key[len(n.prefix):]
-		if !validQueueName(name) {
+		if !ValidName(name) {
 			continue // belongs to a project whose id starts with ours
 		}
 		result = append(result, name)
@@ -69,7 +70,7 @@ func (n *namespacedService) ListQueues() ([]string, error) {
 }
 
 func (n *namespacedService) CreateQueue(name string) (Queue, error) {
-	if !validQueueName(name) {
+	if !ValidName(name) {
 		return nil, ErrInvalidQueueName
 	}
 	q, err := n.s.CreateQueue(n.prefix + name)
@@ -80,7 +81,7 @@ func (n *namespacedService) CreateQueue(name string) (Queue, error) {
 }
 
 func (n *namespacedService) DeleteQueue(name string) error {
-	if !validQueueName(name) {
+	if !ValidName(name) {
 		return fmt.Errorf("queue '%s' %w", name, ErrQueueNotFound)
 	}
 	err := n.s.DeleteQueue(n.prefix + name)

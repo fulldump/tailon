@@ -451,18 +451,9 @@ func (m *MemoryQueue) compact() error {
 	}
 	old, start := l.file, l.size
 	header := l.header(m)
-	items := make([]item, 0, len(m.taken)+len(m.returned)+m.items.length)
-	for _, t := range m.taken {
-		items = append(items, t.item)
-	}
-	items = append(items, m.returned...)
-	given := items
-	for _, block := range m.items.blocks {
-		items = append(items, block...)
-	}
+	items, given := m.alive()
 	m.mutex.Unlock()
-	// the rest are in order and after these
-	sort.Slice(given, func(i, j int) bool { return given[i].id < given[j].id })
+	sortById(given)
 
 	tmp := l.path + tmpSuffix
 	defer os.Remove(tmp) // when it fails
@@ -528,6 +519,26 @@ func (m *MemoryQueue) compact() error {
 	l.size = size
 	l.rewrite = false
 	return nil
+}
+
+// alive returns the messages of the queue, the ones taken too. given are the
+// first of them: sort them by id, the rest are in order and after these. It
+// needs mutex.
+func (m *MemoryQueue) alive() (items, given []item) {
+	items = make([]item, 0, len(m.taken)+len(m.returned)+m.items.length)
+	for _, t := range m.taken {
+		items = append(items, t.item)
+	}
+	items = append(items, m.returned...)
+	given = items
+	for _, block := range m.items.blocks {
+		items = append(items, block...)
+	}
+	return items, given
+}
+
+func sortById(items []item) {
+	sort.Slice(items, func(i, j int) bool { return items[i].id < items[j].id })
 }
 
 // remove deletes the file. The queue still works, only in memory, for the
